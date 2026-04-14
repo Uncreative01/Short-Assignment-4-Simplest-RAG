@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RAG Demo</title>
+<style>
+
+/* This assignment helped me understand the full RAG pipeline, 
+from retrieving relevant document chunks to constructing an augmented prompt and generating a response using a local LLM. 
+I learned how simple retrieval methods like term-overlap can still effectively approximate relevance, even without advanced embeddings. 
+It also reinforced how important each stage is, since the final output depends heavily on how well the context is selected and structured.*/
+
+  @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Fraunces:ital,wght@0,300;0,600;1,300&display=swap');
+
+  :root {
+    --bg: #0e0f11;
+    --surface: #16181c;
+    --border: #2a2d35;
+    --accent: #e8c547;
+    --accent2: #5ec4a0;
+    --text: #d4d8e2;
+    --muted: #6b7280;
+    --retrieved: #1e2a22;
+    --retrieved-border: #2d4a38;
+    --prompt-bg: #1a1e28;
+    --prompt-border: #2d3550;
+    --answer-bg: #1c1a14;
+    --answer-border: #4a3f1a;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Fraunces', Georgia, serif;
+    min-height: 100vh;
+    padding: 2rem;
+  }
+
+  header { text-align: center; margin-bottom: 2.5rem; }
+
+  header h1 {
+    font-size: 2.2rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: #fff;
+  }
+
+  header h1 span { color: var(--accent); }
+
+  header p {
+    font-style: italic;
+    font-weight: 300;
+    color: var(--muted);
+    margin-top: 0.4rem;
+    font-size: 0.95rem;
+    font-family: 'JetBrains Mono', monospace;
+  }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 1fr 1.6fr;
+    gap: 1.5rem;
+    max-width: 1100px;
+    margin: 0 auto;
+  }
+
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1.25rem;
+  }
+
+  .panel-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 0.9rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .panel-label .dot {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+
+  .panel-label .dot.green { background: var(--accent2); }
+  .panel-label .dot.gold  { background: var(--accent); }
+  .panel-label .dot.blue  { background: #6b9cdb; }
+
+  .doc-list { display: flex; flex-direction: column; gap: 0.6rem; }
+
+  .doc-chunk {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0.7rem 0.9rem;
+    font-size: 0.82rem;
+    line-height: 1.5;
+    font-family: 'JetBrains Mono', monospace;
+    color: #9ba3af;
+    transition: border-color 0.2s, color 0.2s, background 0.2s;
+  }
+
+  .doc-chunk.highlighted {
+    border-color: var(--accent2);
+    background: var(--retrieved);
+    color: #c8e8d8;
+  }
+
+  .doc-chunk .chunk-id { font-size: 0.6rem; color: var(--muted); margin-bottom: 0.3rem; }
+  .doc-chunk.highlighted .chunk-id { color: var(--accent2); }
+
+  .right-col { display: flex; flex-direction: column; gap: 1.2rem; }
+
+  .query-row { display: flex; gap: 0.6rem; }
+
+  input[type="text"] {
+    flex: 1;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0.65rem 0.9rem;
+    color: var(--text);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.85rem;
+    outline: none;
+    transition: border-color 0.2s;
+  }
+
+  input[type="text"]:focus { border-color: var(--accent); }
+
+  button {
+    background: var(--accent);
+    color: #0e0f11;
+    border: none;
+    border-radius: 6px;
+    padding: 0.65rem 1.2rem;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+    letter-spacing: 0.05em;
+    transition: opacity 0.15s;
+    white-space: nowrap;
+  }
+
+  button:hover { opacity: 0.85; }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .meta-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.65rem;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.72rem;
+    color: var(--muted);
+  }
+
+  .meta-row input[type="text"] {
+    padding: 0.22rem 0.5rem;
+    font-size: 0.75rem;
+    flex: unset;
+  }
+
+  select {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.75rem;
+    padding: 0.2rem 0.4rem;
+  }
+
+  .stage {
+    border-radius: 8px;
+    padding: 1rem 1.1rem;
+    font-size: 0.8rem;
+    line-height: 1.55;
+  }
+
+  .stage-retrieve { background: var(--retrieved);  border: 1px solid var(--retrieved-border); }
+  .stage-prompt   { background: var(--prompt-bg);   border: 1px solid var(--prompt-border); }
+  .stage-answer   { background: var(--answer-bg);   border: 1px solid var(--answer-border); }
+
+  .stage pre {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.75rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: #9ba3af;
+  }
+
+  .stage pre .highlight-query   { color: var(--accent); }
+  .stage pre .highlight-context { color: var(--accent2); }
+
+  .stage-answer .answer-text {
+    font-family: 'Fraunces', Georgia, serif;
+    font-size: 0.9rem;
+    color: #e8d89a;
+    line-height: 1.7;
+  }
+
+  .score-badge {
+    display: inline-block;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.65rem;
+    background: #2d4a38;
+    color: var(--accent2);
+    border-radius: 3px;
+    padding: 0.1rem 0.35rem;
+    margin-left: 0.4rem;
+    vertical-align: middle;
+  }
+
+  .step-arrow {
+    text-align: center;
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-family: 'JetBrains Mono', monospace;
+    letter-spacing: 0.08em;
+  }
+
+  .empty-state {
+    color: var(--muted);
+    font-style: italic;
+    font-size: 0.8rem;
+    font-family: 'JetBrains Mono', monospace;
+  }
+
+  .loading-dots::after {
+    content: '';
+    animation: dots 1.2s steps(4, end) infinite;
+  }
+  @keyframes dots {
+    0%   { content: ''; }
+    25%  { content: '.'; }
+    50%  { content: '..'; }
+    75%  { content: '...'; }
+  }
+
+  .status-ok  { color: var(--accent2); font-family: 'JetBrains Mono', monospace; font-size: 0.65rem; }
+  .status-err { color: #e87878;        font-family: 'JetBrains Mono', monospace; font-size: 0.65rem; }
+  .status-neu { color: var(--muted);   font-family: 'JetBrains Mono', monospace; font-size: 0.65rem; }
+
+  .setup-tip {
+    background: #191a1f;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 6px;
+    padding: 0.9rem 1rem;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.72rem;
+    color: #9ba3af;
+    line-height: 1.8;
+  }
+
+  .setup-tip strong { color: var(--accent); }
+  .setup-tip code {
+    background: #0e0f11;
+    border-radius: 3px;
+    padding: 0.05rem 0.3rem;
+    color: #c8e8d8;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Minimal <span>RAG</span> Demo</h1>
+  <p>retrieve → augment → generate &nbsp;|&nbsp; no frameworks, no magic</p>
+</header>
+
+<div class="layout">
+
+  <!-- LEFT: Doc store + setup card -->
+  <div style="display:flex;flex-direction:column;gap:1.2rem;">
+    <div class="panel">
+      <div class="panel-label"><span class="dot green"></span> document store (6 chunks)</div>
+      <div class="doc-list" id="docList"></div>
+    </div>
+
+    <div class="setup-tip">
+      <strong>Setup (one-time)</strong><br>
+      1. Install: <code>ollama.com/download</code><br>
+      2. Pull model: <code>ollama pull llama3.2</code><br>
+      3. Allow browser access:<br>
+      &nbsp;&nbsp;set env var <code>OLLAMA_ORIGINS=*</code><br>
+      &nbsp;&nbsp;then restart Ollama<br>
+      <br>
+      <strong>Model recommendations</strong><br>
+      8 GB RAM &nbsp;→ <code>llama3.2</code> (3B)<br>
+      16 GB RAM → <code>llama3.1:8b</code><br>
+      32 GB RAM → <code>llama3.1:70b</code> (Q4)
+    </div>
+  </div>
+
+  <!-- RIGHT: Pipeline -->
+  <div class="right-col">
+
+    <div class="panel">
+      <div class="panel-label"><span class="dot gold"></span> 1 · user query</div>
+      <div class="query-row">
+        <input type="text" id="queryInput" placeholder="e.g. how does attention work?" />
+        <button id="runBtn" onclick="runRAG()">Run RAG ▶</button>
+      </div>
+
+      <div class="meta-row">
+        <span>top-k:</span>
+        <select id="topK">
+          <option value="1">k = 1</option>
+          <option value="2" selected>k = 2</option>
+          <option value="3">k = 3</option>
+        </select>
+        <span style="margin-left:0.4rem;">model:</span>
+        <input type="text" id="modelInput" value="llama3.2" style="width:130px;" />
+        <span style="margin-left:0.4rem;">url:</span>
+        <input type="text" id="ollamaUrl" value="http://localhost:11434" style="width:185px;" />
+        <span id="ollamaStatus" class="status-neu">—</span>
+      </div>
+    </div>
+
+    <div class="step-arrow">↓ retrieve most relevant chunks</div>
+
+    <div class="panel stage stage-retrieve">
+      <div class="panel-label"><span class="dot green"></span> 2 · retrieved context</div>
+      <div id="retrieveContent" class="empty-state">— waiting for query —</div>
+    </div>
+
+    <div class="step-arrow">↓ stuff into prompt</div>
+
+    <div class="panel stage stage-prompt">
+      <div class="panel-label"><span class="dot blue"></span> 3 · augmented prompt sent to LLM</div>
+      <div id="promptContent" class="empty-state">— waiting for query —</div>
+    </div>
+
+    <div class="step-arrow">↓ generate</div>
+
+    <div class="panel stage stage-answer">
+      <div class="panel-label"><span class="dot gold"></span> 4 · model answer</div>
+      <div id="answerContent" class="empty-state">— waiting for query —</div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+// ─── Document Store ────────────────────────────────────────────────────────
+// In a real RAG system these come from a vector DB.
+// Here they're just an array of strings — the simplest possible "store".
+const DOCS = [
+  { id: "chunk-0", text: "That's a Goomba. Umm... Yeah, I'm one of those, in case you hadn't noticed. Ahem... It says here: Goombas are underlings of underlings. ...That is totally rude! Their maximum HP is 2. They have an Attack power of 1 and a Defense of 0." },
+  { id: "chunk-1", text: "That's a Koopa Troopa. They've been around forever! Gotta respect the longevity! Their shells are hard, but flip them over and their Defense drops to zero. And you know how to flip them over, right? Just jump on their heads!" },
+  { id: "chunk-2", text: "That's a Buzzy Beetle. Awww... It's kinda cute! Max HP is 5, Attack is 3, and Defense is 4. It's got pretty good Defense... and fire and explosions don't hurt it whatsoever. But, if you jump on it, you can flip it over and drop its Defense down to 0. Then it's at our mercy! Ha! Don't hesitate! Jump! Jump! Jump jump jump!"},
+  { id: "chunk-3", text: "That's a Spiny. Basically a spike-covered Koopa. Ugh! Looks painful! Max HP is 3, Attack is 3, and Defense is 3. These things have such high Defense that you can't even hurt them when they roll up. So, when they go back to normal, do all the damage you can, and do it quickly! If you flip them over, their Defense drops to 0. THAT'S the time to take them out. Jumping on them is just plain stupid, so try using a POW Block or some other item."},
+  { id: "chunk-4", text: "That's a Piranha Plant. In fact, I think this is the strongest type of them all. Max HP is 15, Attack is 9 and Defense is 0. Its Attack power is absurdly high... It may look like a normal Piranha Plant, but don't be fooled! It's super-tough! If we get beaten by a flower, we'll never hear the end of it, know what I mean?" },
+  { id: "chunk-5", text: "That's Bowser! But what's he doing here?!? My mind just blew a fuse! Max HP is 30, Attack is 3, and Defense is 1. He's uglier than I expected. He's got a poisonous bite, so watch out! It'll make your HP decrease gradually. Also, if he ground-pounds you, you won't be able to use one of your commands! Just focus your attention on beating him down, Mario!"}
+];
+
+// ─── Render doc store ──────────────────────────────────────────────────────
+function renderDocStore(highlightIds = []) {
+  document.getElementById('docList').innerHTML = DOCS.map(doc => `
+    <div class="doc-chunk ${highlightIds.includes(doc.id) ? 'highlighted' : ''}">
+      <div class="chunk-id">${doc.id}</div>
+      ${escHtml(doc.text)}
+    </div>
+  `).join('');
+}
+
+// ─── Retrieval — term-overlap scorer ──────────────────────────────────────
+// Intentionally simple so students can read it in one glance.
+// Real systems: cosine similarity over dense embedding vectors.
+function tokenize(text) {
+  return text.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter(Boolean);
+}
+
+function score(query, docText) {
+  const qTokens = new Set(tokenize(query));
+  const dTokens = tokenize(docText);
+  let hits = 0;
+  for (const t of dTokens) { if (qTokens.has(t)) hits++; }
+  return hits / (dTokens.length + 1);
+}
+
+function retrieve(query, k) {
+  return DOCS
+    .map(doc => ({ ...doc, score: score(query, doc.text) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, k);
+}
+
+// ─── Build augmented prompt ────────────────────────────────────────────────
+function buildPrompt(query, chunks) {
+  const context = chunks.map((c, i) => `[${i+1}] ${c.text}`).join('\n\n');
+  return `You are a helpful Mario Tattle Log. Answer the user's question using ONLY the context below. If the answer isn't in the context, say so.
+
+CONTEXT:
+${context}
+
+QUESTION: ${query}
+
+ANSWER:`;
+}
+
+// ─── Call local Ollama ─────────────────────────────────────────────────────
+// Ollama's /api/chat endpoint — same shape as OpenAI's chat completions.
+// Prerequisite: set OLLAMA_ORIGINS=* env var, then restart Ollama.
+async function callOllama(prompt) {
+  const base  = document.getElementById('ollamaUrl').value.replace(/\/$/, '');
+  const model = document.getElementById('modelInput').value.trim() || 'llama3.2';
+
+  const res = await fetch(`${base}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      stream: false,
+      messages: [{ role: 'user', content: prompt }]
+    })
+  });
+
+  if (!res.ok) {
+    const txt = await res.text().catch(() => res.statusText);
+    throw new Error(`Ollama ${res.status}: ${txt}`);
+  }
+
+  const data = await res.json();
+  return data?.message?.content ?? JSON.stringify(data);
+}
+
+// ─── Ping Ollama on load & URL change ──────────────────────────────────────
+async function pingOllama() {
+  const el   = document.getElementById('ollamaStatus');
+  const base = document.getElementById('ollamaUrl').value.replace(/\/$/, '');
+  el.textContent = 'checking…';
+  el.className = 'status-neu';
+  try {
+    const r = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(2500) });
+    if (!r.ok) throw new Error(r.statusText);
+    const d = await r.json();
+    const names = (d.models || []).map(m => m.name).join(', ') || '(no models pulled yet)';
+    el.textContent = `✓ online — ${names}`;
+    el.className = 'status-ok';
+  } catch {
+    el.textContent = '✗ not reachable — is Ollama running with OLLAMA_ORIGINS=* ?';
+    el.className = 'status-err';
+  }
+}
+
+// ─── Main RAG pipeline ──────────────────────────────────────────────────────
+async function runRAG() {
+  const query = document.getElementById('queryInput').value.trim();
+  if (!query) return;
+  const k   = parseInt(document.getElementById('topK').value);
+  const btn = document.getElementById('runBtn');
+  btn.disabled = true;
+
+  renderDocStore([]);
+
+  // Step 2 — retrieve
+  const chunks = retrieve(query, k);
+  renderDocStore(chunks.map(c => c.id));
+  document.getElementById('retrieveContent').innerHTML = chunks.map(c => `
+    <div style="margin-bottom:0.6rem">
+      <span style="font-family:JetBrains Mono,monospace;font-size:0.65rem;color:#5ec4a0">${c.id}</span>
+      <span class="score-badge">score: ${c.score.toFixed(4)}</span>
+      <div style="margin-top:0.3rem;font-family:JetBrains Mono,monospace;font-size:0.75rem;color:#9ba3af">${escHtml(c.text)}</div>
+    </div>
+  `).join('<hr style="border-color:#2d4a38;margin:0.5rem 0">');
+
+  // Step 3 — show augmented prompt
+  const prompt      = buildPrompt(query, chunks);
+  const contextPart = chunks.map((c, i) => `[${i+1}] ${c.text}`).join('\n\n');
+  document.getElementById('promptContent').innerHTML = `<pre>${
+    escHtml(prompt)
+      .replace(escHtml(query),       `<span class="highlight-query">${escHtml(query)}</span>`)
+      .replace(escHtml(contextPart), `<span class="highlight-context">${escHtml(contextPart)}</span>`)
+  }</pre>`;
+
+  // Step 4 — generate
+  document.getElementById('answerContent').innerHTML =
+    `<span class="empty-state loading-dots">generating</span>`;
+
+  try {
+    const answer = await callOllama(prompt);
+    document.getElementById('answerContent').innerHTML =
+      `<div class="answer-text">${escHtml(answer)}</div>`;
+  } catch (e) {
+    document.getElementById('answerContent').innerHTML =
+      `<span style="color:#e87878;font-family:JetBrains Mono,monospace;font-size:0.8rem">⚠ ${escHtml(e.message)}</span>`;
+  }
+
+  btn.disabled = false;
+}
+
+// ─── Utils ────────────────────────────────────────────────────────────────
+function escHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+document.getElementById('queryInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') runRAG();
+});
+
+document.getElementById('ollamaUrl').addEventListener('change', pingOllama);
+
+renderDocStore();
+pingOllama();
+</script>
+</body>
+</html>
